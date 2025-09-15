@@ -9,6 +9,14 @@
 (define-constant ERR_SESSION_NOT_ACTIVE (err u105))
 (define-constant ERR_INVALID_PIECE_TYPE (err u106))
 
+(define-constant RARITY_COMMON u1)
+(define-constant RARITY_RARE u2) 
+(define-constant RARITY_LEGENDARY u3)
+(define-constant ERR_INVALID_RARITY (err u107))
+
+(define-data-var legendary-piece-count uint u0)
+(define-data-var rare-piece-count uint u0)
+
 (define-data-var next-piece-id uint u1)
 (define-data-var next-session-id uint u1)
 
@@ -159,3 +167,76 @@
         acc
     )
 )
+
+
+(define-map piece-rarity uint uint)
+(define-map player-achievements principal {
+    rare-pieces-minted: uint,
+    legendary-pieces-minted: uint,
+    sessions-created: uint,
+    sessions-joined: uint,
+    total-pieces-owned: uint
+})
+
+(define-public (mint-rare-piece (piece-type (string-ascii 32)) (color (string-ascii 16)) (game-type (string-ascii 32)) (rarity uint))
+    (let ((piece-id (var-get next-piece-id))
+          (current-achievements (default-to {rare-pieces-minted: u0, legendary-pieces-minted: u0, sessions-created: u0, sessions-joined: u0, total-pieces-owned: u0} 
+                                   (map-get? player-achievements tx-sender))))
+        (asserts! (>= (len piece-type) u1) ERR_INVALID_PIECE_TYPE)
+        (asserts! (or (is-eq rarity RARITY_COMMON) (or (is-eq rarity RARITY_RARE) (is-eq rarity RARITY_LEGENDARY))) ERR_INVALID_RARITY)
+        
+        (try! (nft-mint? game-piece piece-id tx-sender))
+        
+        (map-set piece-metadata piece-id {
+            piece-type: piece-type,
+            color: color,
+            game-type: game-type,
+            created-at: stacks-block-height
+        })
+        
+        (map-set piece-rarity piece-id rarity)
+        
+        (if (is-eq rarity RARITY_LEGENDARY)
+            (begin
+                (var-set legendary-piece-count (+ (var-get legendary-piece-count) u1))
+                (map-set player-achievements tx-sender (merge current-achievements {legendary-pieces-minted: (+ (get legendary-pieces-minted current-achievements) u1)})))
+            (if (is-eq rarity RARITY_RARE)
+                (begin
+                    (var-set rare-piece-count (+ (var-get rare-piece-count) u1))
+                    (map-set player-achievements tx-sender (merge current-achievements {rare-pieces-minted: (+ (get rare-pieces-minted current-achievements) u1)})))
+                true))
+                
+        (var-set next-piece-id (+ piece-id u1))
+        (map-set player-piece-count tx-sender 
+            (+ (default-to u0 (map-get? player-piece-count tx-sender)) u1))
+        
+        (map-set player-achievements tx-sender 
+            (merge current-achievements {total-pieces-owned: (+ (get total-pieces-owned current-achievements) u1)}))
+            
+        (ok piece-id)))
+
+(define-public (update-session-achievement (session-type (string-ascii 16)))
+    (let ((current-achievements (default-to {rare-pieces-minted: u0, legendary-pieces-minted: u0, sessions-created: u0, sessions-joined: u0, total-pieces-owned: u0} 
+                               (map-get? player-achievements tx-sender))))
+        (if (is-eq session-type "created")
+            (map-set player-achievements tx-sender (merge current-achievements {sessions-created: (+ (get sessions-created current-achievements) u1)}))
+            (map-set player-achievements tx-sender (merge current-achievements {sessions-joined: (+ (get sessions-joined current-achievements) u1)})))
+        (ok true)))
+
+(define-read-only (get-piece-rarity (piece-id uint))
+    (default-to RARITY_COMMON (map-get? piece-rarity piece-id)))
+
+(define-read-only (get-player-achievements (player principal))
+    (map-get? player-achievements player))
+
+(define-read-only (get-rarity-stats)
+    {legendary-count: (var-get legendary-piece-count), rare-count: (var-get rare-piece-count)})
+
+(define-read-only (calculate-collection-score (player principal))
+    (let ((achievements (default-to {rare-pieces-minted: u0, legendary-pieces-minted: u0, sessions-created: u0, sessions-joined: u0, total-pieces-owned: u0} 
+                        (map-get? player-achievements player))))
+        (+ (* (get legendary-pieces-minted achievements) u100)
+           (+ (* (get rare-pieces-minted achievements) u25)
+              (+ (* (get sessions-created achievements) u10)
+                 (+ (* (get sessions-joined achievements) u5)
+                    (get total-pieces-owned achievements)))))))
