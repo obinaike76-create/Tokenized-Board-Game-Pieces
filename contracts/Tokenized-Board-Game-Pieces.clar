@@ -14,6 +14,11 @@
 (define-constant RARITY_LEGENDARY u3)
 (define-constant ERR_INVALID_RARITY (err u107))
 
+(define-constant ERR_NOT_FOR_SALE (err u108))
+(define-constant ERR_INSUFFICIENT_PAYMENT (err u109))
+(define-constant ERR_ALREADY_LISTED (err u110))
+(define-constant ERR_INVALID_PRICE (err u111))
+
 (define-data-var legendary-piece-count uint u0)
 (define-data-var rare-piece-count uint u0)
 
@@ -240,3 +245,85 @@
               (+ (* (get sessions-created achievements) u10)
                  (+ (* (get sessions-joined achievements) u5)
                     (get total-pieces-owned achievements)))))))
+
+
+
+(define-map piece-listings uint {
+    piece-id: uint,
+    seller: principal,
+    price: uint,
+    listed-at: uint,
+    active: bool
+})
+
+(define-map piece-to-listing uint uint)
+(define-data-var next-listing-id uint u1)
+
+
+(define-public (list-piece-for-sale (piece-id uint) (price uint))
+    (let ((listing-id (var-get next-listing-id)))
+        (asserts! (is-eq (some tx-sender) (nft-get-owner? game-piece piece-id)) ERR_NOT_AUTHORIZED)
+        (asserts! (is-none (map-get? piece-to-listing piece-id)) ERR_ALREADY_LISTED)
+        (asserts! (> price u0) ERR_INVALID_PRICE)
+        
+        (map-set piece-listings listing-id {
+            piece-id: piece-id,
+            seller: tx-sender,
+            price: price,
+            listed-at: stacks-block-height,
+            active: true
+        })
+        
+        (map-set piece-to-listing piece-id listing-id)
+        (var-set next-listing-id (+ listing-id u1))
+        (ok listing-id)
+    )
+)
+
+(define-public (cancel-listing (listing-id uint))
+    (let ((listing (unwrap! (map-get? piece-listings listing-id) ERR_NOT_FOUND)))
+        (asserts! (is-eq tx-sender (get seller listing)) ERR_NOT_AUTHORIZED)
+        (asserts! (get active listing) ERR_NOT_FOR_SALE)
+        
+        (map-set piece-listings listing-id (merge listing {active: false}))
+        (map-delete piece-to-listing (get piece-id listing))
+        (ok true)
+    )
+)
+
+(define-public (purchase-listed-piece (listing-id uint))
+    (let ((listing (unwrap! (map-get? piece-listings listing-id) ERR_NOT_FOUND))
+          (piece-id (get piece-id listing))
+          (seller (get seller listing))
+          (price (get price listing)))
+        (asserts! (get active listing) ERR_NOT_FOR_SALE)
+        (asserts! (is-eq (some seller) (nft-get-owner? game-piece piece-id)) ERR_NOT_FOUND)
+        
+        (try! (stx-transfer? price tx-sender seller))
+        (try! (nft-transfer? game-piece piece-id seller tx-sender))
+        
+        (map-set player-piece-count seller 
+            (- (default-to u0 (map-get? player-piece-count seller)) u1))
+        (map-set player-piece-count tx-sender 
+            (+ (default-to u0 (map-get? player-piece-count tx-sender)) u1))
+        
+        (map-set piece-listings listing-id (merge listing {active: false}))
+        (map-delete piece-to-listing piece-id)
+        (ok piece-id)
+    )
+)
+
+(define-read-only (get-listing-info (listing-id uint))
+    (map-get? piece-listings listing-id)
+)
+
+(define-read-only (get-piece-listing (piece-id uint))
+    (match (map-get? piece-to-listing piece-id)
+        listing-id (map-get? piece-listings listing-id)
+        none
+    )
+)
+
+(define-read-only (is-piece-listed (piece-id uint))
+    (is-some (map-get? piece-to-listing piece-id))
+)
