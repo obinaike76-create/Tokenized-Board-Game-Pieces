@@ -25,6 +25,14 @@
 (define-data-var next-piece-id uint u1)
 (define-data-var next-session-id uint u1)
 
+(define-data-var next-rental-id uint u1)
+
+(define-constant ERR_NOT_RENTAL_OWNER (err u112))
+(define-constant ERR_RENTAL_NOT_AVAILABLE (err u113))
+(define-constant ERR_RENTAL_NOT_EXPIRED (err u114))
+(define-constant ERR_ALREADY_RENTED (err u115))
+(define-constant ERR_INVALID_DURATION (err u116))
+
 (define-map piece-metadata uint {
     piece-type: (string-ascii 32),
     color: (string-ascii 16),
@@ -326,4 +334,96 @@
 
 (define-read-only (is-piece-listed (piece-id uint))
     (is-some (map-get? piece-to-listing piece-id))
+)
+
+
+(define-map rental-offers uint {
+    piece-id: uint,
+    owner: principal,
+    rental-price: uint,
+    rental-duration: uint,
+    available: bool
+})
+
+(define-map active-rentals uint {
+    piece-id: uint,
+    owner: principal,
+    renter: principal,
+    rental-end-block: uint,
+    rental-price-paid: uint
+})
+
+(define-map piece-to-rental uint uint)
+
+(define-public (create-rental-offer (piece-id uint) (rental-price uint) (rental-duration uint))
+    (let ((rental-id (var-get next-rental-id)))
+        (asserts! (is-eq (some tx-sender) (nft-get-owner? game-piece piece-id)) ERR_NOT_RENTAL_OWNER)
+        (asserts! (is-none (map-get? piece-to-rental piece-id)) ERR_ALREADY_RENTED)
+        (asserts! (> rental-price u0) ERR_INVALID_PRICE)
+        (asserts! (and (>= rental-duration u144) (<= rental-duration u4320)) ERR_INVALID_DURATION)
+        
+        (map-set rental-offers rental-id {
+            piece-id: piece-id,
+            owner: tx-sender,
+            rental-price: rental-price,
+            rental-duration: rental-duration,
+            available: true
+        })
+        
+        (map-set piece-to-rental piece-id rental-id)
+        (var-set next-rental-id (+ rental-id u1))
+        (ok rental-id)
+    )
+)
+
+(define-public (rent-piece (rental-id uint))
+    (let ((offer (unwrap! (map-get? rental-offers rental-id) ERR_NOT_FOUND))
+          (piece-id (get piece-id offer))
+          (owner (get owner offer))
+          (rental-price (get rental-price offer))
+          (rental-duration (get rental-duration offer))
+          (rental-end-block (+ stacks-block-height rental-duration)))
+        (asserts! (get available offer) ERR_RENTAL_NOT_AVAILABLE)
+        (asserts! (is-eq (some owner) (nft-get-owner? game-piece piece-id)) ERR_NOT_FOUND)
+        
+        (try! (stx-transfer? rental-price tx-sender owner))
+        
+        (map-set active-rentals rental-id {
+            piece-id: piece-id,
+            owner: owner,
+            renter: tx-sender,
+            rental-end-block: rental-end-block,
+            rental-price-paid: rental-price
+        })
+        
+        (map-set rental-offers rental-id (merge offer {available: false}))
+        (ok rental-end-block)
+    )
+)
+
+(define-public (return-rented-piece (rental-id uint))
+    (let ((rental (unwrap! (map-get? active-rentals rental-id) ERR_NOT_FOUND)))
+        (asserts! (>= stacks-block-height (get rental-end-block rental)) ERR_RENTAL_NOT_EXPIRED)
+        
+        (map-delete active-rentals rental-id)
+        (map-delete piece-to-rental (get piece-id rental))
+        (ok true)
+    )
+)
+
+(define-read-only (get-rental-offer (rental-id uint))
+    (map-get? rental-offers rental-id)
+)
+
+(define-read-only (get-active-rental (rental-id uint))
+    (map-get? active-rentals rental-id)
+)
+
+(define-read-only (is-piece-rented (piece-id uint))
+    (match (map-get? piece-to-rental piece-id)
+        rental-id (match (map-get? active-rentals rental-id)
+            rental (< stacks-block-height (get rental-end-block rental))
+            false)
+        false
+    )
 )
